@@ -43,8 +43,11 @@ func runGenerate(cmd *cobra.Command, args []string) error {
 		if _, err := cmd.OutOrStdout().Write(res.QVS); err != nil {
 			return err
 		}
-	} else if err := os.WriteFile(out, res.QVS, 0o600); err != nil {
-		return fmt.Errorf("writing %s: %w", out, err)
+	} else {
+		// #nosec G306 -- generated .qvs is a shareable output artifact, not sensitive data
+		if err := os.WriteFile(out, res.QVS, 0o644); err != nil {
+			return fmt.Errorf("writing %s: %w", out, err)
+		}
 	}
 
 	errOut := cmd.ErrOrStderr()
