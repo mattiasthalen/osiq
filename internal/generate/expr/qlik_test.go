@@ -28,15 +28,15 @@ func emit(t *testing.T, sql string) (string, error) {
 
 func TestEmitQlik(t *testing.T) {
 	cases := map[string]string{
-		"SUM(store_sales.ss_ext_sales_price)": "Sum(store_sales.ss_ext_sales_price)",
-		"SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)": "Sum(store_sales.ss_ext_sales_price)/Count(distinct customer.c_customer_sk)",
+		"SUM(store_sales.ss_ext_sales_price)":                                            "Sum(store_sales.ss_ext_sales_price)",
+		"SUM(store_sales.ss_ext_sales_price) / COUNT(DISTINCT customer.c_customer_sk)":   "Sum(store_sales.ss_ext_sales_price)/Count(distinct customer.c_customer_sk)",
 		"SUM(store_sales.ss_ext_sales_price) / NULLIF(SUM(store.s_number_employees), 0)": "Sum(store_sales.ss_ext_sales_price)/If((Sum(store.s_number_employees))=(0), Null(), (Sum(store.s_number_employees)))",
-		"AVG(amount)":                  "Avg(owner.amount)",
-		"MIN(x) + MAX(y)":              "Min(owner.x)+Max(owner.y)",
-		"(SUM(a) - SUM(b)) / SUM(c)":   "(Sum(owner.a)-Sum(owner.b))/Sum(owner.c)",
-		"COUNT(order_id) * 1.5":        "Count(owner.order_id)*1.5",
-		"MIN('a''b')":                  "Min('a''b')", // string literal passes through, SQL escape == Qlik escape
-		"count(distinct x)":            "Count(distinct owner.x)",
+		"AVG(amount)":                "Avg(owner.amount)",
+		"MIN(x) + MAX(y)":            "Min(owner.x)+Max(owner.y)",
+		"(SUM(a) - SUM(b)) / SUM(c)": "(Sum(owner.a)-Sum(owner.b))/Sum(owner.c)",
+		"COUNT(order_id) * 1.5":      "Count(owner.order_id)*1.5",
+		"MIN('a''b')":                "Min('a''b')", // string literal passes through, SQL escape == Qlik escape
+		"count(distinct x)":          "Count(distinct owner.x)",
 	}
 	for sql, want := range cases {
 		got, err := emit(t, sql)
