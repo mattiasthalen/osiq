@@ -76,6 +76,8 @@ SET vDimRegion = 'Customers.region';
 
 Charts then reference `$(vRevenue)`, `$(vDimRegion)`, etc. No master-item objects, no Engine API, no `qlik app build`, no live tenant — the entire output is script.
 
+Where this illustration and the generated output differ, the §6 rules and the golden files are authoritative: relationship keys emit after the field list, and a key column that is also a declared field loads twice (once plain, once as the `%Key`).
+
 **Table naming.** Qlik table names are the OSI dataset names **verbatim** (`[store_sales]`, not `[StoreSales]`). QUALIFY correctness depends on the table name matching the prefix the expression engine emits (§5) — a case transformation anywhere in that chain breaks the match silently. (The worked example above assumes OSI dataset names `Orders`/`Customers`.)
 
 **Variable naming.** A metric `m` emits `SET v<PascalCase(m.name)> = '…';`; a dimension field `f` emits `SET vDim<PascalCase(f.name)> = '…';`. **Which fields become dimension vars:** every `datasets[].fields[]` entry that carries a `dimension` block (the `is_time` flag distinguishes time dimensions but does not gate emission). Plain fields with no `dimension` block stay columns in the load only. Note the reference sample marks surrogate-key fields as dimensions too — emitting `vDim` vars for them is correct forwarding of the contract, not noise to filter.
@@ -178,7 +180,7 @@ The emitter writes `LIB CONNECT TO '<name>';` once per connection and `SQL SELEC
 
 ## 8. CLI surface
 
-`osiq` inherits ckeletin-go's commands (`ping`, `config validate`, `docs`, `completion`, `dev doctor` / `dev config` / `dev progress` — verified against the scaffold; there is no `catalog`). It adds one:
+`osiq` inherits ckeletin-go's commands (`ping`, `config validate`, `docs`, `catalog`, `completion`, `dev doctor` / `dev config` / `dev progress` — verified against the derived scaffold, upstream `a438b2d`). It adds one:
 
 ```
 osiq generate --in <model.osi.yaml> --out <app.qvs> [--config osiq.yaml] [--strict]
@@ -186,7 +188,7 @@ osiq generate --in <model.osi.yaml> --out <app.qvs> [--config osiq.yaml] [--stri
 
 - `--in` OSI model (YAML or JSON; required)
 - `--out` output `.qvs` (default stdout)
-- `--config` connection mapping (default `osiq.yaml` via viper search path)
+- `--config` connection-mapping config file. The scaffold's default search looks for `config.yaml` in the XDG paths, not a project-local `osiq.yaml` — pass `--config osiq.yaml` explicitly for a project-local file (as the README documents)
 - `--strict` non-zero exit if any expression is untranslated (default on)
 
 ## 9. MVP vertical slice & deferred work
