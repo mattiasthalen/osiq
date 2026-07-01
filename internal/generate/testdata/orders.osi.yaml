@@ -1,0 +1,42 @@
+version: 0.2.0.dev0
+semantic_model:
+  - name: sales
+    description: Spec §3 worked example
+    datasets:
+      - name: Orders
+        source: sales.public.orders
+        primary_key: [order_id]
+        fields:
+          - name: order_id
+            expression: {dialects: [{dialect: ANSI_SQL, expression: order_id}]}
+          - name: amount
+            expression: {dialects: [{dialect: ANSI_SQL, expression: amount}]}
+          - name: order_date
+            expression: {dialects: [{dialect: ANSI_SQL, expression: order_date}]}
+            dimension: {is_time: true}
+      - name: Customers
+        source: sales.public.customers
+        primary_key: [id]
+        fields:
+          - name: id
+            expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+          - name: region
+            expression: {dialects: [{dialect: ANSI_SQL, expression: region}]}
+            dimension: {is_time: false}
+          - name: name
+            expression: {dialects: [{dialect: ANSI_SQL, expression: name}]}
+    relationships:
+      - name: orders_to_customers
+        from: Orders
+        to: Customers
+        from_columns: [customer_id]
+        to_columns: [id]
+    metrics:
+      - name: revenue
+        description: Total order amount
+        expression: {dialects: [{dialect: ANSI_SQL, expression: SUM(Orders.amount)}]}
+      - name: avg_order_value
+        expression: {dialects: [{dialect: ANSI_SQL, expression: SUM(amount) / COUNT(DISTINCT order_id)}]}
+      - name: escape_check
+        description: Pins the SET single-quote escaping hazard (spec §5)
+        expression: {dialects: [{dialect: ANSI_SQL, expression: "MIN('a''b')"}]}
