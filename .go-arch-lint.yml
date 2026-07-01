@@ -101,6 +101,7 @@ components:
       - internal/dev/**
       - internal/progress/**
       - internal/check/**
+      - internal/generate/**
       # Add your business logic packages below:
       # - internal/yourpackage/**
 
@@ -141,6 +142,14 @@ vendors:
   # Log file rotation
   lumberjack:
     in: gopkg.in/natefinch/lumberjack.v2
+
+  # OSI contract loading (internal/generate/osi)
+  sigsyaml:
+    in: sigs.k8s.io/yaml
+  jsonschema:
+    in:
+      - github.com/santhosh-tekuri/jsonschema/v6
+      - github.com/santhosh-tekuri/jsonschema/v6/**
 
 # Common components available to all layers
   # Upstream framework public packages
@@ -188,6 +197,8 @@ deps:
       - bubbletea
       - isatty
       - viper
+      - sigsyaml
+      - jsonschema
 
   # Infrastructure is the foundation
   # Cannot depend on upper layers (commands, business)
