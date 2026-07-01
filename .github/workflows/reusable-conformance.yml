@@ -1,0 +1,91 @@
+name: Reusable Conformance Check
+
+# Reusable CKSPEC conformance check (CKSPEC-ENF-009): verifies the project
+# conforms to the LATEST published ckeletin spec (peiman/ckeletin). Called by:
+#   - ci.yml          → on tags, to GATE releases (release: needs [conformance])
+#   - conformance.yml → weekly (drift detection) and on workflow_dispatch
+# Single source of truth for the conformance check so the release gate and the
+# drift detector run exactly the same steps.
+on:
+  workflow_call: {}
+
+permissions: {}
+
+env:
+  # TASK_VERSION is read from .github/TASK_VERSION file (SSOT)
+  PINNED_TOOLS_VERSION: 'v1'    # keep in sync with ci.yml (cache-busting)
+  # conform.sh parses conformance-mapping.yaml with yq; keep in sync with
+  # TOOL_YQ_VERSION in .ckeletin/Taskfile.yml (same version, no 'v' prefix)
+  YQ_VERSION: '4.53.3'
+
+jobs:
+  conformance:
+    name: CKSPEC Conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        with:
+          go-version-file: '.go-version'  # SSOT for Go version
+          cache-dependency-path: 'go.sum'
+
+      - name: Read Task version (SSOT)
+        run: |
+          TASK_VERSION="$(cat .github/TASK_VERSION 2>/dev/null || true)"
+          [ -n "$TASK_VERSION" ] || { echo "::error::.github/TASK_VERSION missing or empty"; exit 1; }
+          echo "TASK_VERSION=${TASK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cache Task Binary
+        id: cache-task
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: ~/.local/bin/task
+          key: ${{ runner.os }}-task-${{ env.TASK_VERSION }}
+
+      - name: Install Task
+        if: steps.cache-task.outputs.cache-hit != 'true'
+        run: |
+          INSTALL_DIR="$HOME/.local/bin"
+          mkdir -p "$INSTALL_DIR"
+          curl -sL "https://taskfile.dev/install.sh" | sh -s -- -b "$INSTALL_DIR" v${{ env.TASK_VERSION }}
+        shell: bash
+
+      - name: Add tools to PATH
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Dev Tools (pinned versions)
+        id: cache-devtools
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-devtools-${{ hashFiles('.go-version', '.ckeletin/Taskfile.yml') }}-${{ env.PINNED_TOOLS_VERSION }}
+
+      - name: Install Pinned Tools
+        if: steps.cache-devtools.outputs.cache-hit != 'true'
+        run: task setup:pinned
+
+      - name: Install Latest Tools
+        run: task setup:latest
+
+      - name: Install semgrep
+        run: pip3 install --user semgrep  # SAST tool the conformance violation tests (ENF-006) invoke
+
+      - name: Install yq
+        run: |
+          INSTALL_DIR="$HOME/.local/bin"
+          mkdir -p "$INSTALL_DIR"
+          curl -sSfL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" -o "$INSTALL_DIR/yq"
+          chmod +x "$INSTALL_DIR/yq"
+          yq --version
+        shell: bash
+
+      - name: Run CKSPEC conformance against the latest spec (ENF-009 gate)
+        run: task conform

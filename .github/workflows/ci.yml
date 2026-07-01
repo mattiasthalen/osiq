@@ -1,0 +1,395 @@
+name: CI and Release Workflow
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*" # Trigger for all tags
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.ckeletin/docs/**'
+      - 'logo/**'
+      - 'research/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'LICENSE'
+      - '.gitignore'
+
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.ckeletin/docs/**'
+      - 'logo/**'
+      - 'research/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'LICENSE'
+      - '.gitignore'
+
+  schedule:
+    - cron: '0 0 * * 0'  # Weekly on Sunday at midnight UTC (catch upstream license changes)
+
+  workflow_dispatch: {} # Allow manual runs (conformance → conformance.yml, matrix → nightly.yml)
+
+# Concurrency controls to prevent wasting CI minutes
+# Cancel in-progress runs for PRs, but let main branch builds complete
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # GO_VERSION is read from .go-version file (SSOT)
+  # Use setup-go's go-version-file parameter instead of hardcoding
+  # TASK_VERSION is read from .github/TASK_VERSION file (SSOT) in each job
+  # Pinned tool versions for cache key (must match .ckeletin/Taskfile.yml)
+  PINNED_TOOLS_VERSION: 'v1'  # Bump to invalidate cache when tool versions change
+
+# Default to no permissions; each job grants only what it needs
+permissions: {}
+
+jobs:
+  # ═══════════════════════════════════════════════════════════════════
+  # DEPENDENCY REVIEW (PRs only)
+  # Catches new vulnerabilities and license violations before merge
+  # ═══════════════════════════════════════════════════════════════════
+  dependency-review:
+    name: Dependency Review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Review Dependencies
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294  # v5.0.0
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-2.0-only, GPL-3.0-only, AGPL-3.0-only
+
+  # ═══════════════════════════════════════════════════════════════════
+  # MULTI-OS TESTING (Tags / release gate only - expensive runners)
+  # Cross-platform tests GATE releases. Per-merge runs are dropped; nightly.yml
+  # runs this matrix between releases when commits land (change-guarded) and is
+  # dispatchable there on demand. PRs use the fast single-platform check in
+  # `build`. Steps live in reusable-test-matrix.yml (SSOT).
+  # ═══════════════════════════════════════════════════════════════════
+  test-matrix:
+    name: Test
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    uses: ./.github/workflows/reusable-test-matrix.yml
+    with:
+      os: ${{ matrix.os }}
+
+  # ═══════════════════════════════════════════════════════════════════
+  # BUILD TAG VERIFICATION (Main + Releases only)
+  # Ensures dev commands exist in dev builds and are hidden in prod builds
+  # ═══════════════════════════════════════════════════════════════════
+  test-dev-prod:
+    name: Test Dev/Prod Build Separation
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        with:
+          go-version-file: '.go-version'  # SSOT for Go version
+          cache-dependency-path: 'go.sum'
+
+      - name: Download Dependencies
+        run: go mod download
+
+      - name: Read Task version (SSOT)
+        run: |
+          TASK_VERSION="$(cat .github/TASK_VERSION 2>/dev/null || true)"
+          [ -n "$TASK_VERSION" ] || { echo "::error::.github/TASK_VERSION missing or empty"; exit 1; }
+          echo "TASK_VERSION=${TASK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Task
+        run: |
+          INSTALL_DIR="$HOME/.local/bin"
+          mkdir -p "$INSTALL_DIR"
+          curl -sL https://taskfile.dev/install.sh | sh -s -- -b "$INSTALL_DIR" v${{ env.TASK_VERSION }}
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+      - name: Cache Dev Tools (pinned versions)
+        id: cache-devtools
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-devtools-${{ hashFiles('.go-version', '.ckeletin/Taskfile.yml') }}-${{ env.PINNED_TOOLS_VERSION }}
+
+      - name: Add Go bin to PATH
+        run: echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Install Pinned Tools
+        if: steps.cache-devtools.outputs.cache-hit != 'true'
+        run: task setup:pinned
+
+      - name: Install Latest Tools (always fresh)
+        run: task setup:latest
+
+      - name: Get Binary Name from SSOT
+        id: binary-name
+        run: |
+          BINARY_NAME=$(grep 'BINARY_NAME:' Taskfile.yml | head -1 | awk '{print $2}')
+          echo "name=$BINARY_NAME" >> "$GITHUB_OUTPUT"
+          echo "Binary name: $BINARY_NAME"
+
+      - name: Build Dev Binary
+        run: task build:dev
+
+      - name: Verify Dev Commands Exist
+        run: |
+          echo "Testing dev build..."
+          ./${{ steps.binary-name.outputs.name }} dev --help > /dev/null
+          ./${{ steps.binary-name.outputs.name }} dev config --help > /dev/null
+          ./${{ steps.binary-name.outputs.name }} dev doctor --help > /dev/null
+          echo "✅ Dev commands exist in dev build"
+
+      - name: Run Tests with Dev Tag
+        run: task test:dev
+
+      - name: Build Production Binary
+        run: task build:prod
+
+      - name: Verify Dev Commands Hidden
+        run: |
+          echo "Testing production build..."
+          if ./${{ steps.binary-name.outputs.name }} dev 2>&1 | grep -q "unknown command"; then
+            echo "✅ Dev commands hidden in production build"
+          else
+            echo "❌ Dev commands should not exist in production build"
+            exit 1
+          fi
+
+      - name: Run Tests without Dev Tag
+        run: task test:prod
+
+  # ═══════════════════════════════════════════════════════════════════
+  # QUALITY CHECKS (All triggers - fast for PRs, full for main)
+  # PRs: Fast checks (format, lint, validate, unit tests) - ~2-3 min
+  # Main/releases: Full checks (+ security, license, integration) - ~5-8 min
+  # ═══════════════════════════════════════════════════════════════════
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read # Only need read access for checkout and build
+      pull-requests: write # Needed for codecov comment
+      checks: write # Needed for test result reporting
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        with:
+          go-version-file: '.go-version'  # SSOT for Go version
+          cache-dependency-path: 'go.sum'
+
+      - name: Read Task version (SSOT)
+        run: |
+          TASK_VERSION="$(cat .github/TASK_VERSION 2>/dev/null || true)"
+          [ -n "$TASK_VERSION" ] || { echo "::error::.github/TASK_VERSION missing or empty"; exit 1; }
+          echo "TASK_VERSION=${TASK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Cache Task Binary
+        id: cache-task
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: ~/.local/bin/task
+          key: ${{ runner.os }}-task-${{ env.TASK_VERSION }}
+
+      - name: Install Task
+        if: steps.cache-task.outputs.cache-hit != 'true'
+        run: |
+          INSTALL_DIR="$HOME/.local/bin"
+          TASK_INSTALL_SCRIPT_URL="https://taskfile.dev/install.sh"
+          mkdir -p "$INSTALL_DIR"
+          curl -sL "$TASK_INSTALL_SCRIPT_URL" | sh -s -- -b "$INSTALL_DIR" v${{ env.TASK_VERSION }}
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+        shell: bash
+
+      - name: Add Task to PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Display Task Version
+        run: task --version
+
+      - name: Cache Dev Tools (pinned versions)
+        id: cache-devtools
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-devtools-${{ hashFiles('.go-version', '.ckeletin/Taskfile.yml') }}-${{ env.PINNED_TOOLS_VERSION }}
+
+      - name: Add Go bin to PATH
+        run: echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Install Pinned Tools
+        if: steps.cache-devtools.outputs.cache-hit != 'true'
+        run: task setup:pinned
+
+      - name: Install Latest Tools (always fresh)
+        run: |
+          task setup:latest
+          lefthook install
+
+      - name: Install semgrep
+        run: pip3 install --user semgrep
+
+      - name: Get Binary Name from SSOT
+        id: binary-name
+        run: |
+          BINARY_NAME=$(grep 'BINARY_NAME:' Taskfile.yml | head -1 | awk '{print $2}')
+          echo "name=$BINARY_NAME" >> "$GITHUB_OUTPUT"
+          echo "Binary name: $BINARY_NAME"
+
+      - name: Run Quality Checks (Fast - PRs only)
+        if: github.event_name == 'pull_request'
+        run: task check:fast
+
+      - name: Run SAST Checks (PRs only)
+        if: github.event_name == 'pull_request'
+        run: task check:sast
+
+      - name: Run Quality Checks (Full - main/releases)
+        if: github.event_name != 'pull_request'
+        run: task check
+
+      - name: Validate Task Check Output Structure (Full - main/releases)
+        if: github.event_name != 'pull_request'
+        env:
+          RUN_TASK_CHECK_TESTS: "1"
+        run: go test ./test/integration -v -count=1 -run '^TestTaskCheckOutputStructure$'
+
+      - name: Upload Coverage to Codecov
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f  # v7.0.0
+        if: env.CODECOV_TOKEN != ''
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        with:
+          files: ./coverage.txt
+          fail_ci_if_error: false  # codecov is informational; the 85% gate is enforced by `task check` (check-coverage-project.sh)
+          verbose: true
+          flags: unittests
+          name: codecov-${{ steps.binary-name.outputs.name }}
+
+      - name: Generate License Report
+        if: github.event_name != 'pull_request'
+        run: task generate:license:report
+
+      - name: Upload License Report
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: license-report
+          path: |
+            reports/licenses.csv
+            reports/license-errors.log
+          retention-days: 30
+
+  # ═══════════════════════════════════════════════════════════════════
+  # CONFORMANCE GATE (CKSPEC-ENF-009)
+  # Release gate: a tag cannot release while the project drifts from the latest
+  # published ckeletin spec. Weekly drift detection + on-demand verification
+  # live in conformance.yml (decoupled from the matrix). NOT on pull_request —
+  # an external spec release must never break an unrelated PR. Steps live in
+  # reusable-conformance.yml (SSOT), shared with conformance.yml.
+  # ═══════════════════════════════════════════════════════════════════
+  conformance:
+    name: CKSPEC Conformance
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/reusable-conformance.yml
+
+  # ═══════════════════════════════════════════════════════════════════
+  # RELEASE (Tags only - requires test-matrix + build + conformance to pass)
+  # Creates GitHub releases with cross-platform binaries via GoReleaser
+  # ═══════════════════════════════════════════════════════════════════
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: startsWith(github.ref, 'refs/tags/') # Only run on tags
+    needs: [test-matrix, build, conformance] # Tests + conformance must pass before release
+    permissions:
+      contents: write # Need write access to create releases
+      packages: read # For package access if needed
+      id-token: write # For keyless cosign signing via OIDC
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          fetch-depth: 0 # GoReleaser needs full git history
+
+      - name: Validate SEMVER Tag
+        id: validate_tag
+        run: |
+          TAG_NAME="${GITHUB_REF##*/}"
+          # Safely handle the tag name
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_ENV"
+          if [[ ! "$TAG_NAME" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([a-zA-Z0-9.-]+))?(\+([a-zA-Z0-9.-]+))?$ ]]; then
+            echo "❌ Invalid SEMVER tag: $TAG_NAME"
+            exit 1
+          fi
+          echo "✅ Valid SEMVER tag: $TAG_NAME"
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        with:
+          go-version-file: '.go-version'  # SSOT for Go version
+          cache-dependency-path: 'go.sum'
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+
+      - name: Install Syft for SBOM generation
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610  # v0.24.0
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@5daf1e915a5f0af01ddbcd89a43b8061ff4f1a89  # v7.2.2
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --clean
+        env:
+          # Use project-specific token if set, fall back to default GITHUB_TOKEN
+          GITHUB_TOKEN: ${{ secrets.RELEASE_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
+          # Homebrew tap (optional — set these secrets to enable)
+          HOMEBREW_TAP_OWNER: ${{ secrets.HOMEBREW_TAP_OWNER }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+
+      - name: Scan release artifacts for vulnerabilities
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2  # v7.4.0
+        with:
+          path: "dist/"
+          fail-build: false
+          severity-cutoff: high
+          output-format: table

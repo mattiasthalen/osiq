@@ -1,0 +1,272 @@
+# GoReleaser configuration for osiq
+# See: https://goreleaser.com
+#
+# ============================================================================
+# OWNERSHIP MODEL (Framework Separation)
+# ============================================================================
+#
+# This file has MIXED OWNERSHIP:
+#
+# PROJECT-MANAGED (line ~30):
+#   - project_name: Must match BINARY_NAME in Taskfile.yml
+#   - Updated by `task init` during scaffold initialization
+#
+# FRAMEWORK-MANAGED (everything else):
+#   - Build configuration, archives, checksums, SBOM
+#   - Changelog, Homebrew, release settings
+#   - These use templates ({{ .ProjectName }}) and auto-detection
+#
+# When running `task ckeletin:update`:
+# - This file is NOT automatically updated (it's in project root)
+# - Check framework CHANGELOG for release configuration changes
+# - Manually incorporate framework improvements if needed
+#
+# ============================================================================
+#
+# Optional (Homebrew tap):
+#   - Set HOMEBREW_TAP_OWNER env var in CI to your GitHub username
+#   - Create a 'homebrew-tap' repository in your GitHub account
+#   - If not set, Homebrew tap updates are automatically skipped
+#
+# Auto-detected (no changes needed):
+#   - Module path (from go.mod via .ModulePath)
+#   - Repository owner/name (from git remote)
+#   - Repository URLs (from git config)
+
+version: 2
+
+# -------------------------------------------------------------------------
+# PROJECT-MANAGED: Binary/Project Name
+# -------------------------------------------------------------------------
+# IMPORTANT: Must match BINARY_NAME in Taskfile.yml
+# Updated by `task init` during scaffold initialization
+project_name: osiq
+
+# -------------------------------------------------------------------------
+# FRAMEWORK-MANAGED: Build, Archive, Release Configuration
+# -------------------------------------------------------------------------
+# Everything below uses templates ({{ .ProjectName }}) and auto-detection.
+# Rarely needs modification. Check framework CHANGELOG for updates.
+
+# Build configuration
+# Binary name automatically uses 'project_name' defined above
+#
+# IMPORTANT: Production builds only (dev commands excluded)
+# - No build tags specified = dev commands automatically excluded
+# - Dev builds use: go build -tags dev (adds dev config, dev doctor commands)
+# - Release binaries ship without dev tools for clean user experience
+builds:
+  - main: ./main.go
+
+    # Build for multiple platforms
+    goos:
+      - linux
+      - darwin
+      - windows
+
+    goarch:
+      - amd64
+      - arm64
+
+    # Exclude unsupported combinations
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+    # Inject version information (matching Taskfile.yml pattern)
+    # Uses .ModulePath to automatically detect module from go.mod (single source of truth)
+    ldflags:
+      - -s -w
+      - -X '{{ .ModulePath }}/cmd.binaryName={{ .ProjectName }}'
+      - -X '{{ .ModulePath }}/cmd.Version={{ .Version }}'
+      - -X '{{ .ModulePath }}/cmd.Commit={{ .Commit }}'
+      - -X '{{ .ModulePath }}/cmd.Date={{ .Date }}'
+      # GoReleaser versions carry no "-dirty" suffix, so the dirty-tree state
+      # (CKSPEC-OUT-006) is injected explicitly; Taskfile builds embed it in
+      # cmd.Version via `git describe --dirty` instead.
+      - -X '{{ .ModulePath }}/cmd.Dirty={{ .IsGitDirty }}'
+
+    # Ensure reproducible builds
+    env:
+      - CGO_ENABLED=0
+
+    # Build flags
+    flags:
+      - -trimpath
+
+# Archive configuration
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- .Os }}_
+      {{- .Arch }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+
+    # Use zip for Windows
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+    # Include additional files in archives
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      - docs/**/*
+
+# Checksums for verification
+checksum:
+  name_template: 'checksums.txt'
+  algorithm: sha256
+
+# Sign release checksums with cosign (keyless via OIDC)
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    output: true
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "--new-bundle-format"
+      - "${artifact}"
+      - "--yes"
+
+# Generate SBOM (Software Bill of Materials) for security compliance
+sboms:
+  - id: default
+    artifacts: archive
+    documents:
+      - >-
+        {{ .ProjectName }}_
+        {{- .Version }}_
+        {{- .Os }}_
+        {{- .Arch }}_sbom.spdx.json
+
+# Snapshot builds (for testing without tags)
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+# Changelog configuration
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^chore:'
+      - typo
+      - Merge pull request
+      - Merge branch
+  groups:
+    - title: 'Features'
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: 'Bug Fixes'
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: 'Performance Improvements'
+      regexp: '^.*?perf(\([[:word:]]+\))??!?:.+$'
+      order: 2
+    - title: 'Refactors'
+      regexp: '^.*?refactor(\([[:word:]]+\))??!?:.+$'
+      order: 3
+    - title: 'Others'
+      order: 999
+
+# Homebrew tap (macOS package manager)
+# NOTE: Homebrew tap is OPTIONAL. To enable:
+#   1. Create a homebrew-tap repository in your GitHub account
+#   2. Set HOMEBREW_TAP_OWNER environment variable to your GitHub username
+#   3. Set HOMEBREW_TAP_GITHUB_TOKEN secret in CI
+# If HOMEBREW_TAP_OWNER is not set, Homebrew tap updates are skipped
+# NOTE: `brews:` (Homebrew formulas) is deprecated in GoReleaser in favour of
+# `homebrew_casks:`. Casks live under Casks/ in the tap repo and have no
+# `install`/`test`/`directory`/`license` stanzas (those are formula-only).
+homebrew_casks:
+  - name: "{{ .ProjectName }}"
+
+    # Skip upload if HOMEBREW_TAP_OWNER is not set (makes Homebrew optional)
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_OWNER" }}false{{ else }}true{{ end }}'
+
+    repository:
+      owner: '{{ if index .Env "HOMEBREW_TAP_OWNER" }}{{ .Env.HOMEBREW_TAP_OWNER }}{{ else }}SKIP{{ end }}'
+      name: homebrew-tap
+      token: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}{{ else }}{{ end }}'
+
+    # Git author used to commit to the repository
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+
+    # Template for the commit message
+    commit_msg_template: "Brew cask update for {{ .ProjectName }} version {{ .Tag }}"
+
+    # Description for Homebrew — override this in your project
+    description: "{{ .ProjectName }} CLI application"
+
+    homepage: "{{ .GitURL }}"
+
+    # The binary name matches the cask name, so GoReleaser wires up the binary
+    # automatically (the homebrew_casks default — no `install` stanza needed).
+
+    # The released binary is not Apple-notarized; strip the Gatekeeper quarantine
+    # attribute on install so it runs without a "cannot be opened" prompt.
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr",
+                           args: ["-dr", "com.apple.quarantine", "#{staged_path}/{{ .ProjectName }}"]
+          end
+
+# Release configuration
+# GitHub repository is auto-detected from git remote
+release:
+  # Draft release (set to false for automatic release)
+  draft: false
+
+  # Prerelease detection
+  prerelease: auto
+
+  # Release name template
+  name_template: "Release {{.Version}}"
+
+  # Header template for release notes
+  header: |
+    ## Release {{.Version}} ({{ .Date }})
+
+    Thank you for using {{ .ProjectName }}!
+
+  # Footer template for release notes
+  footer: |
+    ---
+
+    **Full Changelog**: {{ .ReleaseURL }}/compare/{{ .PreviousTag }}...{{ .Tag }}
+
+    ## Installation
+
+    ### Download Binary
+    Download the appropriate binary for your platform from the assets below.
+    {{ if index .Env "HOMEBREW_TAP_OWNER" }}
+    ### Homebrew (macOS/Linux)
+    ```bash
+    brew install {{ .Env.HOMEBREW_TAP_OWNER }}/tap/{{ .ProjectName }}
+    ```
+    {{ end }}
+    ### Verify Checksums
+    ```bash
+    sha256sum -c checksums.txt
+    ```
+
+# Announce (optional - can be enabled later)
+# announce:
+#   twitter:
+#     enabled: false
+#   discord:
+#     enabled: false
