@@ -1,30 +1,36 @@
 # osiq — OSI → Qlik script generator
 
-**Status:** Design (approved in brainstorming, pending written-spec review)
+**Status:** Design (approved in brainstorming; reviewed 2026-07-01 against the published `osi-schema.json`, the upstream `tpcds_semantic_model.yaml` reference sample, and the ckeletin-go scaffold)
 **Date:** 2026-07-01
 **Author:** Mattias Thalén
 **License of project:** Apache-2.0 (matches OSI)
 
 ## 1. Purpose
 
-`osiq` is a Go CLI that reads an [Open Semantic Interchange](https://open-semantic-interchange.org) (OSI) v1.0 semantic model and generates a Qlik load script (`.qvs`) that reproduces the model inside a Qlik app: the associative data model, the metrics (as Qlik script **variables**), and the dimensions (as Qlik script **variables**).
+`osiq` is a Go CLI that reads an [Open Semantic Interchange](https://open-semantic-interchange.org) (OSI) semantic model (spec version `0.2.0.dev0`, the current published schema — OSI is pre-1.0) and generates a Qlik load script (`.qvs`) that reproduces the model inside a Qlik app: the associative data model, the metrics (as Qlik script **variables**), and the dimensions (as Qlik script **variables**).
 
 OSI defines a metric, a dimension, and the relationships between datasets **once**, vendor-neutrally. Qlik is not one of OSI's output targets, and OSI's expression dialects (`ANSI_SQL, SNOWFLAKE, MDX, TABLEAU, DATABRICKS, MAQL`) do **not** include a Qlik dialect. `osiq` is the missing converter: it lets a Qlik app consume an OSI model as the single source of truth instead of re-defining metrics by hand.
 
 The contract is the SSOT; `osiq` is one interchangeable consumer behind it. It owns only its own concern — emitting Qlik script — and forwards the meaning encoded in the OSI file rather than inventing semantics of its own.
 
-## 2. Input contract — OSI v1.0
+## 2. Input contract — OSI `0.2.0.dev0`
 
-The input is a standard OSI semantic model (YAML or JSON), validated against the published `osi-schema.json`. The objects `osiq` consumes:
+The input is a standard OSI semantic model (YAML or JSON), validated against the published `osi-schema.json` (vendored into the repo and pinned — OSI is a pre-1.0 moving target; the schema's `version` field is a const the file must match). The top-level envelope is `{version, semantic_model: [...]}` — `semantic_model` is an **array**. Slice 1 requires exactly one entry and fails loud on multiple (a `--model` selector is deferred work).
+
+The objects `osiq` consumes, per semantic model:
 
 | OSI object | Fields used | Maps to |
 |---|---|---|
-| `datasets[]` | `name`, `source` (`db.schema.table` or query), `primary_key`, `unique_keys`, `fields[]` | A Qlik `LOAD … SQL SELECT …` block |
-| `datasets[].fields[]` | `name`, `expression.dialects[]` (scalar SQL), `dimension.is_time` | Columns in the LOAD; dimension fields also become variables |
-| `relationships[]` | `name`, `from`, `to`, `from_columns`, `to_columns` (many-to-one) | A shared synthetic key joining two datasets |
+| `datasets[]` | `name`, `source` (`db.schema.table` or query), `fields[]` | A Qlik `LOAD … SQL SELECT …` block |
+| `datasets[].fields[]` | `name`, `expression.dialects[]` (scalar SQL — **required** by the schema, may be computed, e.g. `c_first_name \|\| ' ' \|\| c_last_name`), `dimension.is_time` | `SQL SELECT <expr> AS <name>` column, pushed down verbatim; dimension fields also become variables |
+| `relationships[]` | `name`, `from` (many side), `to` (one side), `from_columns`, `to_columns` | A shared synthetic key joining two datasets |
 | `metrics[]` | `name`, `expression.dialects[]` (aggregate SQL), `description` | A `SET vMetric = '<qlik expr>';` variable |
 
-**Dialect selection.** Expressions carry an array of dialect variants. `osiq` selects `ANSI_SQL` (most portable); if absent, it uses the single available dialect and warns. The selected SQL expression is translated to Qlik — never passed through verbatim, because no dialect in the input *is* Qlik.
+(`primary_key` / `unique_keys` are validated but not consumed — a Qlik load script has no use for them in slice 1.)
+
+**Dialect selection.** Expressions carry an array of dialect variants. `osiq` selects `ANSI_SQL` (most portable); if absent, it uses the single available dialect and warns. The same selection rule applies to field and metric expressions alike.
+
+**Where each expression executes — the translation boundary.** Field expressions are **SQL executed by the source database**: they are forwarded verbatim into the `SQL SELECT` (pushdown), never translated. Metric expressions are **evaluated by Qlik**: they are translated through the expression engine (§5), never passed through, because no dialect in the input *is* Qlik. Dimension variables reference the already-loaded field by qualified name — the computation happened at load time.
 
 ## 3. Output contract — the `.qvs` artifact
 
@@ -70,7 +76,9 @@ SET vDimRegion = 'Customers.region';
 
 Charts then reference `$(vRevenue)`, `$(vDimRegion)`, etc. No master-item objects, no Engine API, no `qlik app build`, no live tenant — the entire output is script.
 
-**Variable naming.** A metric `m` emits `SET v<PascalCase(m.name)> = '…';`; a dimension field `f` emits `SET vDim<PascalCase(f.name)> = '…';`. **Which fields become dimension vars:** every `datasets[].fields[]` entry that carries a `dimension` block (the `is_time` flag distinguishes time dimensions but does not gate emission). Plain fields with no `dimension` block stay columns in the load only.
+**Table naming.** Qlik table names are the OSI dataset names **verbatim** (`[store_sales]`, not `[StoreSales]`). QUALIFY correctness depends on the table name matching the prefix the expression engine emits (§5) — a case transformation anywhere in that chain breaks the match silently. (The worked example above assumes OSI dataset names `Orders`/`Customers`.)
+
+**Variable naming.** A metric `m` emits `SET v<PascalCase(m.name)> = '…';`; a dimension field `f` emits `SET vDim<PascalCase(f.name)> = '…';`. **Which fields become dimension vars:** every `datasets[].fields[]` entry that carries a `dimension` block (the `is_time` flag distinguishes time dimensions but does not gate emission). Plain fields with no `dimension` block stay columns in the load only. Note the reference sample marks surrogate-key fields as dimensions too — emitting `vDim` vars for them is correct forwarding of the contract, not noise to filter.
 
 ## 4. Architecture
 
@@ -86,7 +94,8 @@ osiq generate --in model.osi.yaml --out app.qvs --config osiq.yaml
   [2] model              build an in-memory model (datasets, fields,
         │                relationships, metrics) with cross-references resolved
         ▼
-  [3] expression engine  per metric/dimension: ANSI_SQL → participle AST → Qlik expr
+  [3] expression engine  per metric: ANSI_SQL → participle AST → Qlik expr
+        │                (field exprs push down verbatim; dim vars are qualified refs)
         │
         ▼
   [4] emitters           data-model · measures · dimensions  → text/template
@@ -110,7 +119,7 @@ testdata/                 *.osi.yaml inputs ↔ *.qvs golden outputs
 
 ## 5. Expression translation — the technical core
 
-OSI metric/dimension expressions are **SQL**; Qlik variables need **Qlik** expression syntax. This is mandatory translation, not passthrough.
+OSI metric expressions are **SQL**; Qlik variables need **Qlik** expression syntax. This is mandatory translation, not passthrough. (Scope: the engine translates **metrics only** — field expressions push down to the source DB verbatim, and dimension variables are qualified references to loaded fields; see §2.)
 
 **Why a participle subset, not a full SQL parser.** OSI metric/field expressions are a *bounded* sublanguage — aggregate functions, arithmetic, column references, literals (and, later, CASE). That is not "parse all of SQL." We forward to [`alecthomas/participle`](https://github.com/alecthomas/participle) (a parser-combinator library) for lexing/parsing the subset rather than hand-rolling a lexer, and we stay pure-Go and clean through ckeletin's license and architecture gates. Dragging in a full Go SQL parser (vitess `sqlparser`, `auxten/postgresql-parser`) is held as a **fallback only** if slice 1 shows real OSI expressions exceed the subset — a decision made by observing the actual sample expressions, not guessed up front.
 
@@ -131,7 +140,8 @@ ColumnRef = Ident [ "." Ident ]          // table.column or column
 | `SUM(x)` | `Sum(x)` |
 | `COUNT(x)` / `COUNT(DISTINCT x)` | `Count(x)` / `Count(distinct x)` |
 | `AVG / MIN / MAX` | `Avg / Min / Max` |
-| `table.col` | `Table.col` (qualified — see §6) |
+| `NULLIF(a, b)` | `If((a)=(b), Null(), (a))` — the reference sample's `store_productivity` metric uses it as a divide-by-zero guard, so slice 1 carries it |
+| `table.col` | qualified `table.col`, table name verbatim (see §3, §6) |
 | `col` (unqualified) | resolved to owning dataset → `Dataset.col` |
 | arithmetic, parens | passthrough |
 
@@ -146,6 +156,8 @@ ColumnRef = Ident [ "." Ident ]          // table.column or column
 Qlik auto-associates fields with **identical names**. OSI relationships have mismatched key names and, left alone, produce synthetic keys and silent wrong joins.
 
 `osiq` resolves each many-to-one `relationship` by renaming both sides' key columns to one shared synthetic key `[%Key_<from>__<to>]` via `AS`, and wrapping all loads in `QUALIFY * ; UNQUALIFY '%Key_*';` so only the intended keys associate. This yields a clean star/snowflake with no synthetic keys — the model a Qlik developer would hand-build.
+
+**Key columns that are also declared fields load twice.** In the reference sample every FK (`ss_sold_date_sk`, …) is also a `fields[]` entry carrying a `dimension` block. A bare `AS [%Key_…]` rename would *replace* the column and orphan that field's dimension variable. Rule: a relationship column that also appears in `fields[]` is emitted twice — once renamed to the `%Key`, once under its own field name (QUALIFY keeps the duplicate from associating). A relationship column *not* declared as a field is emitted only as the `%Key`.
 
 Composite keys (multi-column `from_columns`/`to_columns`) are emitted as an `AutoNumber`/concatenation into one `%Key`, order-matched between sides. (Slice 1 supports single-column keys; composite keys land in slice 2 — see §9.)
 
@@ -163,7 +175,7 @@ The emitter writes `LIB CONNECT TO '<name>';` once per connection and `SQL SELEC
 
 ## 8. CLI surface
 
-`osiq` inherits ckeletin-go's commands (`ping`, `config validate`, `docs`, `catalog`, `completion`, `doctor`). It adds one:
+`osiq` inherits ckeletin-go's commands (`ping`, `config validate`, `docs`, `completion`, `dev doctor` / `dev config` / `dev progress` — verified against the scaffold; there is no `catalog`). It adds one:
 
 ```
 osiq generate --in <model.osi.yaml> --out <app.qvs> [--config osiq.yaml] [--strict]
@@ -177,11 +189,12 @@ osiq generate --in <model.osi.yaml> --out <app.qvs> [--config osiq.yaml] [--stri
 ## 9. MVP vertical slice & deferred work
 
 **Slice 1 (this spec) — the smallest thing that produces a real, loadable Qlik script:**
-one real OSI sample → runnable `app.qvs` with data model + measure vars + dimension vars, covering:
-- datasets with `db.schema.table` sources and explicit field lists
-- single-column many-to-one relationships (key-rename + QUALIFY)
-- metrics: aggregates (`SUM/COUNT/COUNT DISTINCT/AVG/MIN/MAX`), arithmetic, qualified column refs, ratios
-- dimension fields → variables (plain column refs; simple scalar passthrough)
+one real OSI sample (the upstream `tpcds_semantic_model.yaml`, vendored) → runnable `app.qvs` with data model + measure vars + dimension vars, covering:
+- exactly one `semantic_model` entry per file (fail loud on multiple)
+- datasets with `db.schema.table` sources and explicit field lists, incl. computed field expressions pushed down verbatim
+- single-column many-to-one relationships (key-rename + QUALIFY, double-load for key-and-field columns)
+- metrics: aggregates (`SUM/COUNT/COUNT DISTINCT/AVG/MIN/MAX`), `NULLIF`, arithmetic, qualified column refs, ratios — the full set the reference sample actually uses
+- dimension fields → variables (qualified refs to loaded fields)
 - config-driven connection mapping
 - fail-loud untranslated handling + summary
 
@@ -192,11 +205,12 @@ one real OSI sample → runnable `app.qvs` with data model + measure vars + dime
 - query-based dataset `source` (subselect instead of a table path)
 - non-`ANSI_SQL` source dialects
 - `--split` to emit separate `model.qvs` / `measures.qvs` / `dimensions.qvs`
-- `unique_keys` beyond the primary key
+- `--model` selector for files with multiple `semantic_model` entries
+- consuming `primary_key` / `unique_keys` for anything beyond validation
 
 ## 10. Testing
 
-- **Golden-file tests** (`internal/generate`, table-driven): `testdata/<case>.osi.yaml` → `testdata/<case>.qvs`, regenerated with a `-update` flag. The §3 worked example is the first golden case.
+- **Golden-file tests** (`internal/generate`, table-driven): `testdata/<case>.osi.yaml` → `testdata/<case>.qvs`, regenerated with a `-update` flag. The §3 worked example is the first golden case; the vendored upstream `tpcds_semantic_model.yaml` is the second (it exercises composite PKs, computed fields, key-and-field double-loads, and `NULLIF`).
 - **Expression-engine unit tests** (`internal/expr`): SQL string → expected Qlik string, including the untranslated-fails-loud path and the string-literal escaping hazard (§5).
 - **Schema-validation tests** (`internal/osi`): valid models load; malformed models fail with a clear error.
 - ckeletin's `task check` gate: golangci-lint, semgrep, gitleaks, go-arch-lint, ≥85% coverage, license check.
@@ -210,6 +224,7 @@ one real OSI sample → runnable `app.qvs` with data model + measure vars + dime
 
 ## 12. Open questions / risks
 
-- **Participle subset vs full parser** — resolved by observation in slice 1: build the grammar, parse the real OSI sample's expressions, escalate to a full parser only if the subset genuinely can't carry them.
-- **Field-name collisions under QUALIFY** — qualification makes most collisions safe; keys are the exception and are handled explicitly. A model with two relationships sharing a column needs a test.
+- **Participle subset vs full parser** — the subset bet is already confirmed against the reference sample: every tpcds metric (SUM, COUNT DISTINCT, ratios, NULLIF, qualified refs) parses under the slice-1 grammar. Escalation to a full parser stays as fallback for future models, decided by observation.
+- **OSI is pre-1.0 and moving** — the schema's `version` is const `0.2.0.dev0`; a future OSI release will change the contract. Mitigation: vendor the schema + reference sample into `testdata/` with recorded provenance (upstream commit), and treat a version bump as a deliberate upgrade, not silent drift.
+- **Field-name collisions under QUALIFY** — qualification makes most collisions safe; keys are the exception and are handled explicitly (§6, incl. the key-and-field double-load). A model with two relationships sharing a column needs a test.
 - **String-literal quote escaping inside `SET`** — explicit golden case (§5); echoes a prior real bug class, so it is pinned early.
