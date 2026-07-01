@@ -3,6 +3,7 @@ module github.com/mattiasthalen/osiq
 go 1.26.4
 
 require (
+	github.com/alecthomas/participle/v2 v2.1.4
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/mattn/go-isatty v0.0.22

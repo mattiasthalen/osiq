@@ -150,6 +150,10 @@ vendors:
     in:
       - github.com/santhosh-tekuri/jsonschema/v6
       - github.com/santhosh-tekuri/jsonschema/v6/**
+  participle:
+    in:
+      - github.com/alecthomas/participle/v2
+      - github.com/alecthomas/participle/v2/**
 
 # Common components available to all layers
   # Upstream framework public packages
@@ -199,6 +203,7 @@ deps:
       - viper
       - sigsyaml
       - jsonschema
+      - participle
 
   # Infrastructure is the foundation
   # Cannot depend on upper layers (commands, business)
