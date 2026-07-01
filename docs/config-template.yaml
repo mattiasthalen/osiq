@@ -28,6 +28,16 @@ app:
     # Output file for documentation (defaults to stdout)
     output_file: /path/to/output.md
 
+  generate:
+    # Path to the OSI semantic model (YAML or JSON)
+    input: model.osi.yaml
+
+    # Output .qvs path (empty writes to stdout)
+    output: app.qvs
+
+    # Exit non-zero if any metric is left untranslated
+    strict: true
+
   log:
     # Console log level (trace, debug, info, warn, error, fatal, panic). If empty, uses app.log_level.
     console_level: info

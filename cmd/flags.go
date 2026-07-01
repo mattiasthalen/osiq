@@ -11,6 +11,22 @@ import (
 	"github.com/spf13/viper"
 )
 
+// GetConnectionMapping returns the OSI-database -> Qlik-connection-name
+// mapping and the default connection name from the config-file-only keys
+// 'app.connections' and 'app.default_connection'.
+//
+// These two keys are intentionally absent from the config registry
+// (ADR-002): the registry's ConfigOption model has no map[string]string
+// option type, so 'app.connections' cannot be expressed as a flag-backed,
+// type-safe option like the rest of the app's config. They are documented
+// for users in the README Quickstart instead of the auto-generated config
+// docs. This helper is the single, whitelisted (cmd/flags.go) place that
+// reads them directly via Viper, keeping command files themselves free of
+// direct viper.Get* calls per ADR-002.
+func GetConnectionMapping() (connections map[string]string, defaultConnection string) {
+	return viper.GetStringMapString("app.connections"), viper.GetString("app.default_connection")
+}
+
 // RegisterFlagsForPrefixWithOverrides registers Cobra flags for all configuration options
 // whose keys start with the provided prefix. It binds each flag to Viper using the
 // option's key. Flag names are derived from the key suffix by converting underscores

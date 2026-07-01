@@ -84,6 +84,18 @@ allow:
 # Override license detection for specific packages
 # Use when automated detection fails or is incorrect
 override:
+  # sigs.k8s.io/yaml bundles several notices in one LICENSE file (Sam Ghods
+  # MIT, Go Authors MIT, Kirill Simonov / go-yaml MIT, and a Canonical Ltd
+  # Apache-2.0 notice for the forked go-yaml.v2 code). lichen's classifier
+  # misreads that compound file as containing an "ImageMagick" license
+  # clause. Verified directly against the vendored LICENSE
+  # (go env GOMODCACHE)/sigs.k8s.io/yaml@v1.6.0/LICENSE: no "ImageMagick"
+  # string appears anywhere in it; the only licenses present are MIT and
+  # Apache-2.0, both already in this policy's allow list above.
+  - path: "sigs.k8s.io/yaml"
+    version: "v1.6.0"
+    licenses: ["MIT", "Apache-2.0"]
+
   # Example: Manually specify license for a package
   # - path: "github.com/example/package"
   #   version: "v1.2.3"  # Optional: apply to specific version only
