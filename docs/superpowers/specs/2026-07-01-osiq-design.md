@@ -107,15 +107,18 @@ osiq generate --in model.osi.yaml --out app.qvs --config osiq.yaml
 ### Package layout (ckeletin-go conventions)
 
 ```
-cmd/osiq/                 thin Cobra command (≤30 lines): generate
-internal/osi/             OSI load + schema validation + model types
-internal/expr/            participle grammar + AST + Qlik emitter
-internal/qlik/            associative-model strategy + field qualification
-internal/generate/        orchestration: model → emitters → app.qvs
-internal/template/        Go text/template files for the .qvs sections
-.ckeletin/                framework layer (viper registry, zerolog, testutil)
-testdata/                 *.osi.yaml inputs ↔ *.qvs golden outputs
+cmd/                          thin Cobra command file: generate.go (ping pattern)
+internal/config/commands/     generate command metadata + config options (registry)
+internal/generate/            orchestration: model → plans → emit app.qvs
+internal/generate/osi/        OSI load + schema validation (embedded, pinned) + model types + index
+internal/generate/expr/       participle grammar + AST + Qlik emitter
+internal/generate/qlik/       associative-model strategy + field qualification
+internal/generate/qvs/        Go text/template files for the .qvs sections
+internal/generate/testdata/   *.osi.yaml inputs ↔ *.qvs golden outputs (incl. vendored tpcds sample)
+.ckeletin/                    framework layer (viper registry, zerolog, testutil)
 ```
+
+The pipeline nests under one `internal/generate/**` business component: ckeletin's go-arch-lint forbids business-to-business imports, so a flat `internal/osi` + `internal/expr` + `internal/generate` layout would fail the arch gate. Commands live in `cmd/` (package `cmd`, ping pattern), not `cmd/osiq/` — that is the scaffold's actual shape.
 
 ## 5. Expression translation — the technical core
 
@@ -217,7 +220,7 @@ one real OSI sample (the upstream `tpcds_semantic_model.yaml`, vendored) → run
 
 ## 11. Repo & toolchain
 
-- **Scaffold:** derive from `peiman/ckeletin-go`, then `task init name=osiq module=github.com/mattiasthalen/osiq` (cobra/viper/zerolog, Taskfile-driven gates, lefthook pre-commit). This derivation is the **first implementation task**, not part of spec writing.
+- **Scaffold:** derive from `peiman/ckeletin-go` (cobra/viper/zerolog, Taskfile-driven gates). Caveat verified against the scaffold: `task init` ends by deleting `.git` and re-initializing history — since this repo already has history and a remote, the derivation runs the scaffold rename script and copies the files in, skipping the git-reset step. This derivation is the **first implementation task**, not part of spec writing.
 - **Repo:** `~/Repos/mattiasthalen__osiq`, module `github.com/mattiasthalen/osiq`, binary `osiq`.
 - **License:** Apache-2.0 (matches OSI).
 - **Workflow:** personal git email; PR-only once a remote exists (no remote is created without explicit instruction); feature branches in worktrees; main checkout stays on main; push after every commit once a remote exists; draft PRs marked ready only via the finishing-a-development-branch gate.
