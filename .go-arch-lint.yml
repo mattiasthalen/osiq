@@ -101,9 +101,17 @@ components:
       - internal/dev/**
       - internal/progress/**
       - internal/check/**
-      - internal/generate/**
       # Add your business logic packages below:
       # - internal/yourpackage/**
+
+  # osiq generation pipeline: one feature composed of cooperating packages
+  # (osi contract loader, expr engine, qlik planner, qvs emitter, orchestrator).
+  # Unlike the isolated business packages above, its packages import each
+  # other — go-arch-lint checks same-component imports too, so the component
+  # lists itself in mayDependOn below (verified against v1.15.0; without the
+  # self-dep, CI flags every intra-pipeline import).
+  generate:
+    in: internal/generate/**
 
   # -------------------------------------------------------------------------
   # -------------------------------------------------------------------------
@@ -180,6 +188,7 @@ deps:
   commands:
     mayDependOn:
       - business
+      - generate
       - infrastructure
     canUse:
       - cobra
@@ -201,6 +210,14 @@ deps:
       - bubbletea
       - isatty
       - viper
+
+  # osiq generation pipeline: packages compose within the component
+  # (explicit self-dependency), stay isolated from other business logic.
+  generate:
+    mayDependOn:
+      - generate
+      - infrastructure
+    canUse:
       - sigsyaml
       - jsonschema
       - participle
