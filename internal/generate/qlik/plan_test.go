@@ -109,7 +109,9 @@ func TestPlanFailsLoud(t *testing.T) {
 	})
 
 	t.Run("default connection fills the gap", func(t *testing.T) {
-		m := &osi.SemanticModel{Datasets: []osi.Dataset{{Name: "a", Source: "other.s.a"}}}
+		m := &osi.SemanticModel{Datasets: []osi.Dataset{
+			{Name: "a", Source: "other.s.a", Fields: []osi.Field{{Name: "x", Expression: e("x")}}},
+		}}
 		plans, _, err := Plan(m, Config{DefaultConnection: "fallback"})
 		require.NoError(t, err)
 		assert.Equal(t, "fallback", plans[0].Connection)
@@ -160,6 +162,24 @@ func TestPlanFailsLoud(t *testing.T) {
 		}
 		_, _, err := Plan(m, cfg2("d"))
 		assert.ErrorContains(t, err, "shadowed")
+	})
+
+	t.Run("relationship naming a nonexistent dataset", func(t *testing.T) {
+		m := &osi.SemanticModel{
+			Datasets: []osi.Dataset{
+				{Name: "a", Source: "d.s.a", Fields: []osi.Field{{Name: "k", Expression: e("k")}}},
+			},
+			Relationships: []osi.Relationship{{Name: "r", From: "a", To: "nope",
+				FromColumns: []string{"k"}, ToColumns: []string{"k"}}},
+		}
+		_, _, err := Plan(m, cfg2("d"))
+		assert.ErrorContains(t, err, `dataset "nope" not found`)
+	})
+
+	t.Run("dataset with nothing to load", func(t *testing.T) {
+		m := &osi.SemanticModel{Datasets: []osi.Dataset{{Name: "empty", Source: "d.s.t"}}}
+		_, _, err := Plan(m, cfg2("d"))
+		assert.ErrorContains(t, err, "nothing to load")
 	})
 }
 

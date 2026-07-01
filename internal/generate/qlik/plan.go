@@ -51,11 +51,23 @@ func Plan(m *osi.SemanticModel, cfg Config) ([]TablePlan, []string, error) {
 	// dataset -> ordered key loads (column -> %Key alias)
 	type keyLoad struct{ column, as string }
 	keys := make(map[string][]keyLoad)
+
+	datasetNames := make(map[string]bool, len(m.Datasets))
+	for _, ds := range m.Datasets {
+		datasetNames[ds.Name] = true
+	}
+
 	for _, r := range m.Relationships {
 		if len(r.FromColumns) != 1 || len(r.ToColumns) != 1 {
 			return nil, nil, fmt.Errorf(
 				"relationship %q: composite keys (%d from, %d to columns) are deferred to slice 2",
 				r.Name, len(r.FromColumns), len(r.ToColumns))
+		}
+		if !datasetNames[r.From] {
+			return nil, nil, fmt.Errorf("relationship %q: dataset %q not found in model", r.Name, r.From)
+		}
+		if !datasetNames[r.To] {
+			return nil, nil, fmt.Errorf("relationship %q: dataset %q not found in model", r.Name, r.To)
 		}
 		keys[r.From] = append(keys[r.From], keyLoad{r.FromColumns[0], KeyName(r)})
 		keys[r.To] = append(keys[r.To], keyLoad{r.ToColumns[0], KeyName(r)})
@@ -118,6 +130,11 @@ func Plan(m *osi.SemanticModel, cfg Config) ([]TablePlan, []string, error) {
 				selected[k.column] = true
 			}
 			p.Load = append(p.Load, LoadItem{Column: k.column, As: k.as})
+		}
+
+		if len(p.Load) == 0 {
+			return nil, nil, fmt.Errorf(
+				"dataset %q has no fields and no relationship keys — nothing to load", ds.Name)
 		}
 
 		plans = append(plans, p)
