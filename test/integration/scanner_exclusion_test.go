@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -83,6 +84,14 @@ func TestScannersExcludeClaudeWorktrees(t *testing.T) {
 	})
 
 	t.Run("layering validation ignores stale worktree", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			// go-arch-lint v1.15.0 cannot resolve **-glob components against
+			// backslash paths, so every import of a globbed component flags as
+			// a violation on Windows regardless of the worktree fixture
+			// (upstream go-arch-lint issue). The layering gate is enforced on
+			// the Linux build job.
+			t.Skip("go-arch-lint glob matching is broken on Windows paths")
+		}
 		out, err := runFrameworkScript(t, root, "validate-layering.sh")
 		assert.NoError(t, err, "go-arch-lint must pass with a stale worktree present.\nOutput:\n%s", out)
 	})
