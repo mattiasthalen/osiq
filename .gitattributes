@@ -22,3 +22,8 @@
 # JSON files (conformance-report.json is byte-compared by the conform sync guard,
 # so it must be LF on every platform or the guard false-fails on a CRLF checkout)
 *.json text eol=lf
+
+# Go template files are embedded via go:embed and drive generator output;
+# they must be LF on every platform or Windows builds emit CRLF .qvs
+# that mismatches the LF golden files
+*.tmpl text eol=lf
