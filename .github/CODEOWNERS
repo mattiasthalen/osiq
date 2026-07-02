@@ -1,0 +1,7 @@
+# Default owner
+*                           @mattiasthalen
+
+# CI/CD and security (extra protection)
+.github/                    @mattiasthalen
+.goreleaser.yml             @mattiasthalen
+.semgrep.yml                @mattiasthalen

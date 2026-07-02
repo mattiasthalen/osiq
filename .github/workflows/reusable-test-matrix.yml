@@ -1,0 +1,106 @@
+name: Reusable Test Matrix
+
+# Reusable single-OS test run (build + tests). Called by:
+#   - ci.yml      → on tags only (the release gate)
+#   - nightly.yml → nightly (change-guarded) + weekly floor + on demand
+# Defined once so the matrix steps live in a single place (SSOT). The caller
+# fans out over operating systems via its own `strategy.matrix` and passes the
+# OS in as `os`.
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: Runner OS to test on (e.g. ubuntu-latest, macos-latest, windows-latest)
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  # TASK_VERSION is read from .github/TASK_VERSION file (SSOT)
+  PINNED_TOOLS_VERSION: 'v1'    # keep in sync with ci.yml (cache-busting)
+
+jobs:
+  test:
+    name: ${{ inputs.os }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16  # v6.5.0
+        with:
+          go-version-file: '.go-version'  # SSOT for Go version
+          cache-dependency-path: 'go.sum'
+
+      - name: Download Dependencies
+        run: go mod download
+
+      - name: Read Task version (SSOT)
+        run: |
+          TASK_VERSION="$(cat .github/TASK_VERSION 2>/dev/null || true)"
+          [ -n "$TASK_VERSION" ] || { echo "::error::.github/TASK_VERSION missing or empty"; exit 1; }
+          echo "TASK_VERSION=${TASK_VERSION}" >> "$GITHUB_ENV"
+        shell: bash
+
+      - name: Install Task (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          INSTALL_DIR="$HOME/.local/bin"
+          mkdir -p "$INSTALL_DIR"
+          curl -sL https://taskfile.dev/install.sh | sh -s -- -b "$INSTALL_DIR" v${{ env.TASK_VERSION }}
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+        shell: bash
+
+      - name: Install Task (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $INSTALL_DIR = "$env:USERPROFILE\.local\bin"
+          New-Item -ItemType Directory -Force -Path $INSTALL_DIR
+          $TASK_URL = "https://github.com/go-task/task/releases/download/v${{ env.TASK_VERSION }}/task_windows_amd64.zip"
+          Invoke-WebRequest -Uri $TASK_URL -OutFile task.zip
+          Expand-Archive -Path task.zip -DestinationPath $INSTALL_DIR -Force
+          Remove-Item task.zip
+          echo "$INSTALL_DIR" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        shell: pwsh
+
+      - name: Verify Task Installation
+        run: task --version
+
+      - name: Cache Dev Tools (pinned versions)
+        id: cache-devtools
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: ~/go/bin
+          key: ${{ runner.os }}-devtools-${{ hashFiles('.go-version', '.ckeletin/Taskfile.yml') }}-${{ env.PINNED_TOOLS_VERSION }}
+
+      - name: Add Go bin to PATH (Unix)
+        if: runner.os != 'Windows'
+        run: echo "$HOME/go/bin" >> "$GITHUB_PATH"
+
+      - name: Add Go bin to PATH (Windows)
+        if: runner.os == 'Windows'
+        run: echo "$env:USERPROFILE\go\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        shell: pwsh
+
+      - name: Install Pinned Tools
+        if: steps.cache-devtools.outputs.cache-hit != 'true'
+        run: task setup:pinned
+
+      - name: Install Latest Tools (always fresh)
+        run: task setup:latest
+
+      - name: Build
+        run: task build
+
+      - name: Run Tests with Race Detection (Unix)
+        if: runner.os != 'Windows'
+        run: task test:race
+
+      - name: Run Tests (Windows - no race detector)
+        if: runner.os == 'Windows'
+        run: task test

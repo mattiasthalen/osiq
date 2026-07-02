@@ -1,0 +1,244 @@
+version: 3
+workdir: .
+
+# Architectural components (ADR-009: Layered Architecture Pattern)
+#
+# This configuration enforces the 4-layer architecture:
+#   Entry → Command → Business Logic → Infrastructure → External Systems
+#
+# Key Rules:
+# - Outer layers depend on inner layers, never reverse
+# - Only cmd/ can import Cobra
+# - internal/ packages cannot import cmd/
+# - Business logic packages are isolated from each other
+#
+# ============================================================================
+# OWNERSHIP MODEL (Framework Separation)
+# ============================================================================
+#
+# This file has MIXED OWNERSHIP - some sections are framework-managed,
+# others are project-managed. See markers below.
+#
+# When running `task ckeletin:update`:
+# - This file is NOT automatically updated (it's in project root, not .ckeletin/)
+# - Check framework CHANGELOG for any infrastructure changes
+# - Manually incorporate framework improvements if needed
+#
+# ADDING NEW BUSINESS LOGIC:
+#   When you add a new command package (e.g., internal/baseline/):
+#   1. Add it to the 'business.in' list below
+#   2. Run `task ckeletin:validate:layering` to verify
+#
+# ============================================================================
+
+# Global allow settings
+allow:
+  depOnAnyVendor: false  # Enforce vendor import rules via canUse
+  deepScan: false       # Disable deep AST scanning for performance
+  ignoreNotFoundComponents: false  # Fail if unmatched files found
+
+# Exclude test files, scripts, and generated files from validation
+excludeFiles:
+  - .*_test\.go$
+  - /scripts/.*
+  - /test/.*
+  - /main\.go$
+  - /main_test\.go$
+  # Claude Code worktrees are nested module checkouts, never part of this
+  # module's architecture (scanner-exclusion SSOT: .ckeletin/scripts/lib/check-output.sh).
+  # Separator-agnostic: go-arch-lint matches absolute paths, which use
+  # backslashes on Windows; a /-only regex fails open there. (Upstream
+  # ckeletin-go candidate; note it also matches any repo CHECKED OUT under
+  # a .claude directory, silently blinding the whole scan on such paths.)
+  - '[\\/]\.claude[\\/].*'
+
+components:
+  # -------------------------------------------------------------------------
+  # FRAMEWORK-MANAGED: Command Layer
+  # -------------------------------------------------------------------------
+  # Layer 2: Command Layer (cmd/)
+  # - Ultra-thin command wrappers (ADR-001)
+  # - Only layer that can import Cobra
+  commands:
+    in: cmd
+
+  # -------------------------------------------------------------------------
+  # FRAMEWORK-MANAGED: Infrastructure Layer
+  # -------------------------------------------------------------------------
+  # Layer 4: Infrastructure Layer (shared services)
+  # - Configuration management (ADR-002, ADR-005) - includes subpackages
+  # - Logging infrastructure (ADR-006)
+  # - UI components (ADR-007)
+  # - Progress reporting (with Bubble Tea support)
+  # - Test utilities (testutil package)
+  # - Cross-cutting concerns available to all layers
+  #
+  # Framework packages: .ckeletin/pkg/*
+  # Project config: internal/config/commands/** (rarely changes)
+  # Project UI: internal/ui/** (rarely changes)
+  infrastructure:
+    in:
+      - .ckeletin/pkg/catalog/**
+      - .ckeletin/pkg/config/**
+      - .ckeletin/pkg/logger/**
+      - .ckeletin/pkg/output/**
+      - .ckeletin/pkg/testutil/**
+      - internal/config/commands/**
+      - internal/ui/**
+      - internal/xdg/**
+
+  # -------------------------------------------------------------------------
+  # PROJECT-MANAGED: Business Logic Layer
+  # -------------------------------------------------------------------------
+  # Layer 3: Business Logic Layer
+  # - Feature-specific implementations
+  # - No CLI framework dependencies
+  # - Packages isolated from each other
+  #
+  # ⚠️  ADD YOUR BUSINESS LOGIC PACKAGES HERE
+  # When adding new commands, add their internal/ packages to this list.
+  # Example: Adding 'internal/baseline/**' for a new baseline command
+  business:
+    in:
+      - internal/ping/**
+      - internal/docs/**
+      - internal/dev/**
+      - internal/progress/**
+      - internal/check/**
+      # Add your business logic packages below:
+      # - internal/yourpackage/**
+
+  # osiq generation pipeline: one feature composed of cooperating packages
+  # (osi contract loader, expr engine, qlik planner, qvs emitter, orchestrator).
+  # Unlike the isolated business packages above, its packages import each
+  # other — go-arch-lint checks same-component imports too, so the component
+  # lists itself in mayDependOn below (verified against v1.15.0; without the
+  # self-dep, CI flags every intra-pipeline import).
+  generate:
+    in: internal/generate/**
+
+  # -------------------------------------------------------------------------
+  # -------------------------------------------------------------------------
+  #
+# External dependencies (vendors from go.mod)
+# Each vendor must be registered here for canUse rules to work.
+# depOnAnyVendor: false means unregistered vendors are rejected.
+vendors:
+  # CLI framework — restricted to commands layer
+  cobra:
+    in: github.com/spf13/cobra
+  pflag:
+    in: github.com/spf13/pflag
+
+  # Configuration library
+  viper:
+    in: github.com/spf13/viper
+  # Type coercion for env-var config values (viper's own coercion dependency)
+  cast:
+    in: github.com/spf13/cast
+
+  # Logging (base package + sub-packages like zerolog/log)
+  zerolog:
+    in:
+      - github.com/rs/zerolog
+      - github.com/rs/zerolog/**
+
+  # UI and terminal
+  lipgloss:
+    in: github.com/charmbracelet/lipgloss
+  bubbletea:
+    in: github.com/charmbracelet/bubbletea
+  isatty:
+    in: github.com/mattn/go-isatty
+
+  # Log file rotation
+  lumberjack:
+    in: gopkg.in/natefinch/lumberjack.v2
+
+  # OSI contract loading (internal/generate/osi)
+  sigsyaml:
+    in: sigs.k8s.io/yaml
+  jsonschema:
+    in:
+      - github.com/santhosh-tekuri/jsonschema/v6
+      - github.com/santhosh-tekuri/jsonschema/v6/**
+  participle:
+    in:
+      - github.com/alecthomas/participle/v2
+      - github.com/alecthomas/participle/v2/**
+
+# Common components available to all layers
+  # Upstream framework public packages
+  ckeletin-pkg:
+    in: github.com/peiman/ckeletin-go/pkg/**
+
+commonComponents:
+  - infrastructure
+
+# -------------------------------------------------------------------------
+# FRAMEWORK-MANAGED: Dependency Rules
+# -------------------------------------------------------------------------
+# Dependency Rules (ADR-009)
+#
+# Enforces layered architecture dependency flow using allowlist approach
+# - Components can ONLY depend on what's listed in mayDependOn
+# - Unlisted dependencies will cause validation failures
+#
+# These rules rarely need modification. If you find yourself changing them,
+# you may be violating the layered architecture.
+deps:
+  # Command layer delegates to business logic and uses infrastructure
+  # Can also use CLI framework (Cobra, pflag) and Viper
+  commands:
+    mayDependOn:
+      - business
+      - generate
+      - infrastructure
+    canUse:
+      - cobra
+      - pflag
+      - viper
+      - cast
+      - zerolog
+
+  # Business logic uses infrastructure only
+  # Cannot import commands or other business logic
+  # CANNOT use Cobra/pflag (CKSPEC-ARCH-003: CLI framework isolation)
+  business:
+    mayDependOn:
+      - infrastructure
+    canUse:
+      - ckeletin-pkg
+      - zerolog
+      - lipgloss
+      - bubbletea
+      - isatty
+      - viper
+
+  # osiq generation pipeline: packages compose within the component
+  # (explicit self-dependency), stay isolated from other business logic.
+  generate:
+    mayDependOn:
+      - generate
+      - infrastructure
+    canUse:
+      - sigsyaml
+      - jsonschema
+      - participle
+
+  # Infrastructure is the foundation
+  # Cannot depend on upper layers (commands, business)
+  infrastructure:
+    mayDependOn: []  # Empty - depends on nothing
+    canUse:
+      - ckeletin-pkg
+      - viper
+      # cast is viper's own coercion dependency; the framework config
+      # validators (.ckeletin/pkg/config/validators.go) use it to coerce
+      # values the same way viper does before validating them.
+      - cast
+      - zerolog
+      - lipgloss
+      - bubbletea
+      - isatty
+      - lumberjack

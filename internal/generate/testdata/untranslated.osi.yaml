@@ -1,0 +1,12 @@
+version: 0.2.0.dev0
+semantic_model:
+  - name: sales
+    datasets:
+      - name: Orders
+        source: sales.public.orders
+        fields:
+          - name: amount
+            expression: {dialects: [{dialect: ANSI_SQL, expression: amount}]}
+    metrics:
+      - name: median_amount
+        expression: {dialects: [{dialect: ANSI_SQL, expression: MEDIAN(Orders.amount)}]}
