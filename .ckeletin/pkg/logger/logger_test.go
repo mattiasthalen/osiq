@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -396,6 +397,12 @@ func TestInit_FileLoggingEnabledButUnopenable_FailsClosed(t *testing.T) {
 			},
 			skip: func(t *testing.T) {
 				t.Helper()
+				if runtime.GOOS == "windows" {
+					// POSIX premise: a 0o500 directory does not prevent file
+					// creation on Windows, so Init succeeds and the fail-closed
+					// assertion cannot hold. (Upstream ckeletin-go candidate.)
+					t.Skip("read-only directories do not block file creation on Windows")
+				}
 				if os.Geteuid() == 0 {
 					t.Skip("root bypasses directory write permissions")
 				}

@@ -45,8 +45,12 @@ excludeFiles:
   - /main\.go$
   - /main_test\.go$
   # Claude Code worktrees are nested module checkouts, never part of this
-  # module's architecture (scanner-exclusion SSOT: .ckeletin/scripts/lib/check-output.sh)
-  - /\.claude/.*
+  # module's architecture (scanner-exclusion SSOT: .ckeletin/scripts/lib/check-output.sh).
+  # Separator-agnostic: go-arch-lint matches absolute paths, which use
+  # backslashes on Windows; a /-only regex fails open there. (Upstream
+  # ckeletin-go candidate; note it also matches any repo CHECKED OUT under
+  # a .claude directory, silently blinding the whole scan on such paths.)
+  - '[\\/]\.claude[\\/].*'
 
 components:
   # -------------------------------------------------------------------------
