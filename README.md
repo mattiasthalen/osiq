@@ -1,8 +1,10 @@
 <div align="center">
 
-![osiq](logo/osiq-banner.png)
+# osiq
 
-**OSI → Qlik script generator.**
+**Define your semantic model once. Load it into Qlik without retyping a single metric.**
+
+osiq reads an [Open Semantic Interchange](https://github.com/open-semantic-interchange/OSI) (OSI) semantic model and generates the Qlik load script that reproduces it: the associative data model, every metric, every dimension.
 
 <!-- Row 1: Build Quality & Security -->
 [![Build Status](https://github.com/mattiasthalen/osiq/actions/workflows/ci.yml/badge.svg)](https://github.com/mattiasthalen/osiq/actions/workflows/ci.yml)
@@ -11,53 +13,216 @@
 [![CodeQL](https://github.com/mattiasthalen/osiq/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/mattiasthalen/osiq/security/code-scanning)
 
 <!-- Row 2: Project Metadata -->
-[![Version](https://img.shields.io/github/v/release/mattiasthalen/osiq)](https://github.com/mattiasthalen/osiq/releases)
+[![Version](https://img.shields.io/github/v/release/mattiasthalen/osiq?include_prereleases)](https://github.com/mattiasthalen/osiq/releases)
 [![License](https://img.shields.io/github/license/mattiasthalen/osiq)](LICENSE)
-[![Go Reference](https://pkg.go.dev/badge/github.com/mattiasthalen/osiq.svg)](https://pkg.go.dev/github.com/mattiasthalen/osiq)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/mattiasthalen/osiq)](https://github.com/mattiasthalen/osiq/blob/main/go.mod)
-
-<!-- Row 3: Community & Activity -->
-[![GitHub stars](https://img.shields.io/github/stars/mattiasthalen/osiq?style=social)](https://github.com/mattiasthalen/osiq/stargazers)
-[![Last Commit](https://img.shields.io/github/last-commit/mattiasthalen/osiq)](https://github.com/mattiasthalen/osiq/commits/main)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 </div>
 
 ---
 
-# osiq
+## Why
 
-OSI → Qlik script generator. Reads an [Open Semantic Interchange](https://github.com/open-semantic-interchange/OSI)
-semantic model and generates a Qlik load script (`.qvs`): the associative data
-model, metrics as script variables, dimensions as script variables.
+Every BI tool re-declares the same business logic. "Revenue" gets defined in the warehouse, again in dbt, again in Tableau, and once more in every Qlik app. The definitions drift, the numbers stop agreeing, and nobody trusts the dashboard.
 
-OSI has no Qlik dialect and no Qlik converter — osiq is the missing piece. The
-OSI model stays the single source of truth; osiq is one consumer behind it.
+[OSI](https://github.com/open-semantic-interchange/OSI) fixes the first half: one vendor-neutral file that declares your datasets, relationships, metrics, and dimensions. Snowflake, dbt, Salesforce, GoodData, and 30+ other vendors are behind it.
 
-## Quickstart
+But OSI has no Qlik dialect and no Qlik converter. osiq is that missing piece:
 
-    osiq generate --in model.osi.yaml --out app.qvs --config osiq.yaml
+```
+model.osi.yaml  ─►  validate (pinned OSI schema)  ─►  translate SQL to Qlik  ─►  app.qvs
+```
 
-`osiq.yaml` maps OSI source databases to Qlik data connections:
+The OSI file stays the single source of truth. osiq is one consumer behind it, and it owns exactly one concern: emitting a correct Qlik load script.
 
-    app:
-      connections:
-        tpcds: my_qlik_connection   # OSI database "tpcds" -> LIB CONNECT TO 'my_qlik_connection'
-      default_connection: my_qlik_connection
+## See it
 
-Charts then use the generated variables: `$(vTotalSales)`, `$(vDimDYear)`, …
+Given this OSI model:
 
-Anything osiq cannot faithfully translate becomes a commented
-`// OSIQ-UNTRANSLATED` stub and (under `--strict`, the default) a non-zero
-exit. osiq never emits guessed Qlik.
+```yaml
+version: 0.2.0.dev0
+semantic_model:
+  - name: sales
+    datasets:
+      - name: Orders
+        source: sales.public.orders
+        fields:
+          - name: order_id
+            expression: {dialects: [{dialect: ANSI_SQL, expression: order_id}]}
+          - name: amount
+            expression: {dialects: [{dialect: ANSI_SQL, expression: amount}]}
+          - name: order_date
+            expression: {dialects: [{dialect: ANSI_SQL, expression: order_date}]}
+            dimension: {is_time: true}
+      - name: Customers
+        source: sales.public.customers
+        fields:
+          - name: id
+            expression: {dialects: [{dialect: ANSI_SQL, expression: id}]}
+          - name: region
+            expression: {dialects: [{dialect: ANSI_SQL, expression: region}]}
+            dimension: {is_time: false}
+          - name: name
+            expression: {dialects: [{dialect: ANSI_SQL, expression: name}]}
+    relationships:
+      - name: orders_to_customers
+        from: Orders
+        to: Customers
+        from_columns: [customer_id]
+        to_columns: [id]
+    metrics:
+      - name: revenue
+        expression: {dialects: [{dialect: ANSI_SQL, expression: SUM(Orders.amount)}]}
+      - name: avg_order_value
+        expression: {dialects: [{dialect: ANSI_SQL, expression: SUM(amount) / COUNT(DISTINCT order_id)}]}
+```
 
-## Contract
+one command:
 
-Pinned to OSI `0.2.0.dev0` at upstream commit `056b5aad` — see
-`internal/generate/osi/PROVENANCE.md`. Design spec:
-`docs/superpowers/specs/2026-07-01-osiq-design.md`.
+```
+osiq generate --in sales.osi.yaml --out app.qvs --config osiq.yaml
+```
+
+produces this Qlik load script (verbatim osiq output):
+
+```qlik
+///$tab Data Model
+// generated by osiq from sales on 2026-07-02
+
+QUALIFY *;
+UNQUALIFY '%Key_*';
+
+LIB CONNECT TO 'qlik_sales_db';
+
+[Orders]:
+LOAD
+  order_id,
+  amount,
+  order_date,
+  customer_id AS [%Key_Orders__Customers]
+;
+SQL SELECT order_id, amount, order_date, customer_id
+FROM sales.public.orders;
+
+[Customers]:
+LOAD
+  id,
+  region,
+  name,
+  id AS [%Key_Orders__Customers]
+;
+SQL SELECT id, region, name
+FROM sales.public.customers;
+
+UNQUALIFY *;
+
+///$tab Measures
+SET vRevenue = 'Sum(Orders.amount)';
+SET vAvgOrderValue = 'Sum(Orders.amount)/Count(distinct Orders.order_id)';
+
+///$tab Dimensions
+SET vDimOrderDate = 'Orders.order_date';
+SET vDimRegion = 'Customers.region';
+```
+
+Charts then reference `$(vRevenue)`, `$(vAvgOrderValue)`, `$(vDimRegion)`. Change the OSI file, regenerate, reload. No Engine API, no live tenant, no master items: the entire output is script you can read, diff, and version.
+
+## Install
+
+Grab a binary from [Releases](https://github.com/mattiasthalen/osiq/releases) (Linux and macOS tarballs, Windows zip, checksums included), unpack, and put `osiq` on your `PATH`.
+
+Or build from source (Go 1.26+ and [Task](https://taskfile.dev)):
+
+```
+git clone https://github.com/mattiasthalen/osiq && cd osiq && task build
+```
+
+## Usage
+
+```
+osiq generate --in <model.osi.yaml> [--out <app.qvs>] [--config <osiq.yaml>] [--strict]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--in` | (required) | OSI semantic model, YAML or JSON |
+| `--out` | stdout | Where to write the generated `.qvs` |
+| `--config` | XDG config search | Connection mapping file (see below) |
+| `--strict` | `true` | Exit non-zero if any metric could not be translated |
+
+A summary always goes to stderr: datasets, measures, dimensions, untranslated count, warnings.
+
+### Connection mapping
+
+OSI sources (`database.schema.table`) carry no Qlik data connection, because connections are environment-specific and a portable semantic model should not know about them. You map them in a small config file:
+
+```yaml
+app:
+  connections:
+    sales: qlik_sales_db    # OSI database "sales" becomes LIB CONNECT TO 'qlik_sales_db'
+  default_connection: qlik_sales_db
+```
+
+An unmapped database with no default is an error, not a guess.
+
+## What it generates
+
+**Data model.** Qlik associates fields by identical names, which turns raw OSI relationships into accidental synthetic keys. osiq emits the model a Qlik developer would hand-build instead: each relationship becomes one shared key (`%Key_<from>__<to>`) renamed on both sides, and everything is wrapped in `QUALIFY *; UNQUALIFY '%Key_*';` so only the intended keys associate. A key column that is also a declared field is loaded twice, once as itself and once as the key, so its dimension survives.
+
+**Measures.** OSI metric expressions are SQL. Qlik variables need Qlik syntax. osiq parses the SQL and re-emits it as Qlik:
+
+| ANSI SQL | Qlik |
+|---|---|
+| `SUM(x)`, `AVG(x)`, `MIN(x)`, `MAX(x)` | `Sum(x)`, `Avg(x)`, `Min(x)`, `Max(x)` |
+| `COUNT(x)`, `COUNT(DISTINCT x)` | `Count(x)`, `Count(distinct x)` |
+| `NULLIF(a, b)` | `If((a)=(b), Null(), (a))` |
+| arithmetic, parentheses, literals | passed through |
+| `col`, `table.col` | resolved and qualified against the model |
+
+**Dimensions.** Every field carrying a `dimension` block becomes a `SET vDim<Name>` variable with its qualified field reference. Field expressions themselves (including computed ones like `first_name || ' ' || last_name`) are pushed down verbatim into the `SQL SELECT`, where the source database executes them.
+
+## Fail loud, never silent
+
+A generated expression that looks right but means something else is the worst possible outcome, so osiq refuses to guess. Anything it cannot faithfully translate becomes a commented stub:
+
+```qlik
+// OSIQ-UNTRANSLATED: vMedianAmount — unsupported function MEDIAN
+```
+
+and, under `--strict` (the default), a non-zero exit. The same philosophy covers the model itself: a relationship pointing at a dataset that does not exist, a dataset with nothing to load, an ambiguous column reference, a composite key, a query-based source, all of these stop the run with a precise error instead of emitting a script that silently lies.
+
+## Scope
+
+Current slice, all of it verified by golden-file tests against the [upstream OSI reference sample](internal/generate/osi/PROVENANCE.md):
+
+- Datasets with `db.schema.table` sources and explicit field lists, including computed field expressions
+- Single-column many-to-one relationships
+- Metrics using `SUM`, `COUNT`, `COUNT DISTINCT`, `AVG`, `MIN`, `MAX`, `NULLIF`, arithmetic, and qualified column references
+- Dimension fields as variables
+- Exactly one `semantic_model` per file
+
+Explicitly deferred (each fails with a clear error today): composite relationship keys, `CASE WHEN`, query-based sources, non-ANSI source dialects, multiple semantic models per file.
+
+## The OSI contract
+
+osiq validates every input against the OSI JSON Schema before touching it. The schema and the reference sample are vendored and pinned to upstream commit [`056b5aad`](https://github.com/open-semantic-interchange/OSI/tree/056b5aadc555c0af123af26720324e940a7ee92d), spec version `0.2.0.dev0`. OSI is pre-1.0 and moving; upgrading the pin is a deliberate, reviewed change, never silent drift. See [PROVENANCE.md](internal/generate/osi/PROVENANCE.md).
+
+The full design, including every translation rule and its rationale, lives in the [design spec](docs/superpowers/specs/2026-07-01-osiq-design.md).
 
 ## Development
 
-Built on the [ckeletin-go](https://github.com/peiman/ckeletin-go) scaffold:
-`task build`, `task test`, `task check` (lint, arch, coverage, licenses).
+Built on the [ckeletin-go](https://github.com/peiman/ckeletin-go) scaffold. The interesting parts live in `internal/generate/`:
+
+```
+osi/    load + schema validation + model rules
+expr/   SQL parser (participle grammar) + Qlik emitter
+qlik/   associative model strategy: keys, double-loads, connection mapping
+qvs/    the .qvs template
+```
+
+`task build`, `task test`, and `task check` (lint, architecture gates, 85%+ coverage, license compliance) are the whole workflow. Golden files under `internal/generate/testdata/` pin the generator's exact output; regenerate them with `go test ./internal/generate/ -run TestGenerateGolden -update` and review the diff like any other code change.
+
+## License
+
+Apache-2.0, matching OSI. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
