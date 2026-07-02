@@ -1,5 +1,5 @@
 {
-  "name": "ckeletin-go",
+  "name": "osiq",
   "image": "mcr.microsoft.com/devcontainers/go:1-1.26",
   "postCreateCommand": "go install github.com/go-task/task/v3/cmd/task@latest && task setup",
   "customizations": {

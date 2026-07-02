@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Configuration schema for ckeletin-go CLI applications. Generated from the config registry.",
+  "description": "Configuration schema for osiq CLI applications. Generated from the config registry.",
   "properties": {
     "app": {
       "properties": {
@@ -66,6 +66,35 @@
                 "yaml"
               ],
               "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "generate": {
+          "properties": {
+            "input": {
+              "default": "",
+              "description": "Path to the OSI semantic model (YAML or JSON)",
+              "examples": [
+                "model.osi.yaml"
+              ],
+              "type": "string"
+            },
+            "output": {
+              "default": "",
+              "description": "Output .qvs path (empty writes to stdout)",
+              "examples": [
+                "app.qvs"
+              ],
+              "type": "string"
+            },
+            "strict": {
+              "default": true,
+              "description": "Exit non-zero if any metric is left untranslated",
+              "examples": [
+                "true"
+              ],
+              "type": "boolean"
             }
           },
           "type": "object"
@@ -137,10 +166,10 @@
               "type": "integer"
             },
             "file_path": {
-              "default": "./logs/ckeletin-go.log",
+              "default": "./logs/osiq.log",
               "description": "Path to the log file (created with secure 0600 permissions)",
               "examples": [
-                "/var/log/ckeletin-go/app.log"
+                "/var/log/osiq/app.log"
               ],
               "type": "string"
             },
@@ -220,6 +249,6 @@
       "type": "object"
     }
   },
-  "title": "ckeletin-go configuration",
+  "title": "osiq configuration",
   "type": "object"
 }

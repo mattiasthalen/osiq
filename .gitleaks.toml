@@ -1,7 +1,7 @@
-# Gitleaks configuration for ckeletin-go
+# Gitleaks configuration for osiq
 # See: https://github.com/gitleaks/gitleaks
 
-title = "ckeletin-go gitleaks config"
+title = "osiq gitleaks config"
 
 # Use the default rules as a base
 [extend]

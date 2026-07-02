@@ -1,7 +1,7 @@
 # Default owner
-*                           @peiman
+*                           @mattiasthalen
 
 # CI/CD and security (extra protection)
-.github/                    @peiman
-.goreleaser.yml             @peiman
-.semgrep.yml                @peiman
+.github/                    @mattiasthalen
+.goreleaser.yml             @mattiasthalen
+.semgrep.yml                @mattiasthalen

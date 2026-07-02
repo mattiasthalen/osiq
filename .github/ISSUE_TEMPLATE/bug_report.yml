@@ -68,7 +68,7 @@ body:
       required: true
 
   - type: input
-    id: ckeletin-version
+    id: osiq-version
     attributes:
       label: osiq Version
       description: Output of `osiq --version` or the git commit/tag
